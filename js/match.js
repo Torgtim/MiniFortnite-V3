@@ -1,46 +1,104 @@
 // ============================================================
 // match.js — one battle royale round: battle bus, gliding,
 // storm circles, eliminations, victory, spectating.
+//
+// Online: the HOST runs this whole simulation for everyone.
+// Clients only build the same island (same seed) and draw the
+// snapshots the host sends (see net.js).
 // ============================================================
 MF.Match = (() => {
   const U = MF.U, C = MF.CFG;
+  // Colours for real players (the host gets the classic yellow)
+  const HUMAN_COLORS = ['#ffe066', '#ff9f43', '#66e0ff', '#c58cff', '#7dff8a', '#ff7aa8', '#ffffff', '#ffd1a1'];
+  const IDLE_CMD = { mx: 0, my: 0, aim: 0, fire: false, interact: false };
 
   function newState() {
     MF.G = {
       time: 0, phase: 'menu',
-      fighters: [], player: null,
+      fighters: [], player: null, byId: new Map(),
       walls: new Map(), bullets: [], throwables: [], pads: [], noises: [],
       loot: [], chests: [], props: [], propGrid: new Map(), pois: [], houses: [], tiles: null,
       bus: null, storm: null, feed: [], winner: null, winnerTeam: null,
       duo: false, vans: [], cards: [], outTeams: new Set(),
-      spectating: null, mode: 'fight',          // fight | build | edit (player)
+      spectating: null, mode: 'fight',          // fight | build | edit (this device's player)
       ghost: null, buildSide: 0,
+      seed: 0, isClient: false,                 // isClient: this device only mirrors the host
+      netLog: { props: [], chests: [] },        // changes the host still has to send to clients
     };
   }
   newState();
 
-  // opts.duo = true → teams of 2 (you + a bot teammate, and bot duos)
+  const fighterById = (id) => (id == null ? null : MF.G.byId.get(id) || null);
+  function addFighter(f) { MF.G.fighters.push(f); MF.G.byId.set(f.id, f); return f; }
+
+  // The island (terrain, houses, props, chests, loot, reboot vans).
+  // Host and clients call this with the same seed → identical worlds.
+  function buildWorld(seed, duo) {
+    const G = MF.G;
+    MF.Build.reset();
+    U.withSeed(seed, () => {
+      MF.World.generate(seed);
+      if (duo) MF.Squad.setupVans(); else { G.vans = []; G.cards = []; }
+    });
+  }
+
+  const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+  // Who plays in which team. Returns [{ human: rosterEntry | null, team }]
+  //   roster:  real players [{ pid, name }]   (offline: just you)
+  //   duo:     teams of 2
+  //   duoMate: 'random' → real players are paired up randomly
+  //            'bot'    → every real player gets a bot teammate
+  //   bots:    false → no enemy bots (only real players)
+  function planTeams({ roster, duo, duoMate, bots }) {
+    const out = [];
+    let team = 0;
+    if (!duo) {
+      roster.forEach((h) => out.push({ human: h, team: team++ }));
+      if (bots) while (out.length < 1 + C.BOTS) out.push({ human: null, team: team++ });
+      return out;
+    }
+    if (duoMate === 'random') {
+      const hs = shuffle([...roster]);
+      for (let i = 0; i < hs.length; i += 2) {
+        out.push({ human: hs[i], team });
+        if (hs[i + 1]) out.push({ human: hs[i + 1], team });
+        else if (bots) out.push({ human: null, team });      // odd one out gets a bot teammate
+        team++;
+      }
+    } else {
+      // A bot teammate is what you asked for, so it comes even with enemy bots OFF
+      roster.forEach((h) => { out.push({ human: h, team }); out.push({ human: null, team }); team++; });
+    }
+    if (bots) while (team < (C.DUO_BOTS + 1) / 2) { out.push({ human: null, team }); out.push({ human: null, team }); team++; }
+    return out;
+  }
+  const teamCount = (opts) => new Set(planTeams(opts).map((s) => s.team)).size;
+
+  // opts: { duo, duoMate, bots, roster: [{pid, name}], localPid, seed }
   function start(opts = {}) {
     newState();
-    MF.Build.reset(); MF.F.reset();
-    MF.World.generate((Math.random() * 1e9) | 0);
+    MF.F.reset();
     const G = MF.G;
     G.duo = !!opts.duo;
+    G.seed = opts.seed != null ? opts.seed : (Math.random() * 1e9) | 0;
+    buildWorld(G.seed, G.duo);
 
-    // Fighters. Solo: everyone is their own team. Duo: bot #0 is YOUR teammate, then pairs.
-    const names = [...MF.BOT_NAMES].sort(() => Math.random() - 0.5);
-    const player = MF.F.create({ name: 'YOU', isBot: false, color: '#ffe066', team: 0 });
-    G.player = player;
-    G.fighters.push(player);
-    const nBots = G.duo ? C.DUO_BOTS : C.BOTS;
-    for (let i = 0; i < nBots; i++) {
-      const team = G.duo ? Math.floor((i + 1) / 2) : i + 1;
-      const bot = MF.F.create({ name: names[i % names.length], isBot: true, color: MF.SKIN_COLORS[i % MF.SKIN_COLORS.length], team });
-      MF.AI.init(bot);
-      G.fighters.push(bot);
+    const roster = opts.roster && opts.roster.length ? opts.roster : [{ pid: 'local', name: 'YOU' }];
+    const slots = planTeams({ roster, duo: G.duo, duoMate: opts.duoMate || 'bot', bots: opts.bots !== false });
+    const names = shuffle([...MF.BOT_NAMES]);
+    let nh = 0, nb = 0;
+    for (const s of slots) {
+      if (s.human) {
+        const f = addFighter(MF.F.create({ name: s.human.name, isBot: false, color: HUMAN_COLORS[roster.indexOf(s.human) % HUMAN_COLORS.length], team: s.team }));
+        f.pid = s.human.pid; nh++;
+      } else {
+        const bot = addFighter(MF.F.create({ name: names[nb % names.length], isBot: true, color: MF.SKIN_COLORS[nb % MF.SKIN_COLORS.length], team: s.team }));
+        MF.AI.init(bot); nb++;
+      }
     }
-    if (G.duo) { MF.Squad.linkTeams(); MF.Squad.setupVans(); }
-    else { G.vans = []; G.cards = []; }
+    G.player = G.fighters.find((f) => f.pid === (opts.localPid || 'local')) || G.fighters[0];
+    if (G.duo) MF.Squad.linkTeams();
 
     // Battle bus: across the island through (roughly) the middle
     const a = U.rand(Math.PI * 2), off = U.rand(-700, 700);
@@ -60,6 +118,63 @@ MF.Match = (() => {
     G.phase = 'bus';
     G.mode = 'fight';
     MF.UI && MF.UI.onMatchStart();
+  }
+
+  // What a client needs to set up the same match (sent once by the host)
+  function startInfo() {
+    const G = MF.G;
+    return {
+      seed: G.seed, duo: G.duo, bus: { ...G.bus }, storm: { ...G.storm },
+      roster: G.fighters.map((f) => [f.id, f.name, f.color, f.team, f.isBot ? 1 : 0, f.pid || null]),
+    };
+  }
+
+  // Client side: build the same island and fighters, then wait for snapshots
+  function clientStart(info, myPid) {
+    newState();
+    MF.F.reset();
+    const G = MF.G;
+    G.isClient = true;
+    G.duo = !!info.duo; G.seed = info.seed;
+    buildWorld(info.seed, G.duo);
+    G.loot = [];                                 // the host sends every loot item
+    for (const [id, name, color, team, isBot, pid] of info.roster) {
+      const f = MF.F.create({ name, isBot: !!isBot, color, team });
+      f.id = id; f.pid = pid;
+      addFighter(f);
+    }
+    G.player = G.fighters.find((f) => f.pid === myPid) || null;
+    if (G.duo) MF.Squad.linkTeams();
+    G.bus = info.bus; G.storm = info.storm;
+    G.phase = 'bus'; G.mode = 'fight';
+    MF.UI && MF.UI.onMatchStart();
+  }
+
+  // ---------- tell a real player something (banner, death screen…) ----------
+  // Runs the UI function right away for the player on this device, or
+  // queues it for the phone of a remote player.
+  function tell(f, fn, ...args) {
+    if (!f || f.isBot) return;
+    if (f === MF.G.player) { MF.UI && MF.UI[fn] && MF.UI[fn](...args); return; }
+    if (f.pid && MF.Net) MF.Net.tellRemote(f, fn, args);
+  }
+  function tellAll(fn, ...args) { for (const f of MF.G.fighters) tell(f, fn, ...args); }
+
+  // Floating damage numbers: shown to whoever is watching the attacker or the victim
+  function dmgFx(attacker, victim, x, y, v, color) {
+    const w = camTarget();
+    if (MF.Render && (attacker === w || victim === w)) MF.Render.dmgNum(x, y, v, color);
+    MF.Net && MF.Net.fx('dmg', [x, y, v, color], attacker ? attacker.id : 0, victim.id);
+  }
+
+  // Kill feed. `ids`/`teams` mark who it's about, so every player can
+  // highlight the lines about themselves.
+  function pushFeed(e) {
+    const G = MF.G;
+    e.t = G.time;
+    e.ids = (e.ids || []).filter((x) => x != null);
+    G.feed.unshift(e);
+    G.feed.length = Math.min(G.feed.length, 6);
   }
 
   // ---------- storm ----------
@@ -96,7 +211,7 @@ MF.Match = (() => {
     const def = MF.STORM[s.phase];
     if (!s.shrinking && s.timer <= 0) {
       s.shrinking = true; s.timer = def.shrink;
-      MF.UI && MF.UI.banner('THE STORM IS SHRINKING!', '#c77dff');
+      tellAll('banner', 'THE STORM IS SHRINKING!', '#c77dff');
     } else if (s.shrinking) {
       const k = 1 - Math.max(0, s.timer) / def.shrink;
       s.cx = U.lerp(s.fromX, s.nx, k); s.cy = U.lerp(s.fromY, s.ny, k); s.r = U.lerp(s.fromR, s.nr, k);
@@ -153,7 +268,7 @@ MF.Match = (() => {
     if (f.state !== 'bus') return;
     f.state = 'glide'; f.z = 1; f.glideT = 0;
     f.x = U.clamp(f.x, 60, C.WORLD - 60); f.y = U.clamp(f.y, 60, C.WORLD - 60);
-    if (!f.isBot) MF.UI && MF.UI.onJump();
+    tell(f, 'onJump');
   }
 
   function updateGlide(f, dt, dir) {
@@ -162,7 +277,7 @@ MF.Match = (() => {
     f.x = U.clamp(f.x + dir.x * C.GLIDE_SPEED * dt, 30, C.WORLD - 30);
     f.y = U.clamp(f.y + dir.y * C.GLIDE_SPEED * dt, 30, C.WORLD - 30);
     if (Math.hypot(dir.x, dir.y) > 0.1) f.aim = Math.atan2(dir.y, dir.x);
-    if (f.z <= 0) { f.state = 'ground'; f.z = 0; MF.F.unstick(f); if (!f.isBot) MF.UI && MF.UI.onLand(); }
+    if (f.z <= 0) { f.state = 'ground'; f.z = 0; MF.F.unstick(f); tell(f, 'onLand'); }
   }
 
   // ---------- eliminations ----------
@@ -176,18 +291,14 @@ MF.Match = (() => {
     MF.F.dropAll(victim);
     MF.Render && MF.Render.burst(victim.x, victim.y, victim.color, 26, 260);
     const by = victim.killedBy ? victim.killedBy.name : (source === 'Storm' ? 'The Storm' : source === 'Bled out' ? 'bleeding out' : 'Fall');
-    G.feed.unshift({ t: G.time, text: victim.killedBy ? `${by} ⟶ ${victim.name}` : `${victim.name} was eliminated by ${by}`,
-                     you: victim === G.player || victim.killedBy === G.player || victim.team === G.player.team, weapon: source });
-    G.feed.length = Math.min(G.feed.length, 6);
+    pushFeed({ text: victim.killedBy ? `${by} ⟶ ${victim.name}` : `${victim.name} was eliminated by ${by}`,
+               weapon: source, ids: [victim.id, victim.killedBy && victim.killedBy.id], teams: [victim.team] });
 
     MF.Squad.onEliminated(victim);     // duo: drop reboot card, or wipe the knocked teammate
 
-    if (victim.killedBy === G.player) MF.UI && MF.UI.banner(`ELIMINATED ${victim.name.toUpperCase()}`, '#ffe23d');
-    if (victim === G.player && teamAlive(victim.team)) {
-      // duo: teammate is still in the game and can reboot you
-      G.spectating = pickSpectate(victim.mate);
-      MF.UI && MF.UI.onPlayerWaiting(victim);
-    }
+    tell(victim.killedBy, 'banner', `ELIMINATED ${victim.name.toUpperCase()}`, '#ffe23d');
+    // duo: teammate is still in the game and can reboot you
+    if (teamAlive(victim.team)) tell(victim, 'onPlayerWaiting', victim);
     if (!teamAlive(victim.team)) teamOut(victim.team);
     if (G.spectating && !G.spectating.alive) G.spectating = pickSpectate(victim.killedBy);
 
@@ -197,7 +308,7 @@ MF.Match = (() => {
       const members = G.fighters.filter((f) => f.team === G.winnerTeam);
       members.forEach((f) => { f.placement = 1; });
       G.winner = members.find((f) => f.alive) || victim;
-      MF.UI && MF.UI.onWinner(G.winner, members);
+      tellAll('onWinner', G.winner, members);
     }
   }
 
@@ -209,7 +320,7 @@ MF.Match = (() => {
     const place = teamsAlive().length + 1;
     G.cards = G.cards.filter((c) => c.team !== team);
     for (const f of G.fighters) if (f.team === team) { f.placement = place; f.cards = []; }
-    if (team === G.player.team && !G.winner) MF.UI && MF.UI.onPlayerDeath(G.player);
+    if (!G.winner) for (const f of G.fighters) if (f.team === team) tell(f, 'onPlayerDeath', f);
   }
   const teamAlive = (team) => MF.G.fighters.some((f) => f.team === team && f.alive);
   function teamsAlive() {
@@ -227,7 +338,7 @@ MF.Match = (() => {
   }
   function spectate(pref) { MF.G.spectating = pickSpectate(pref); }
   function cycleSpectate(dir) {
-    const alive = MF.G.fighters.filter((f) => f.alive && f.isBot);
+    const alive = MF.G.fighters.filter((f) => f.alive && f !== MF.G.player);
     if (!alive.length) return;
     let i = alive.indexOf(MF.G.spectating);
     i = (i + dir + alive.length) % alive.length;
@@ -248,14 +359,18 @@ MF.Match = (() => {
     updateBus(dt);
     if (G.bus.done || G.bus.t > 0.3) updateStorm(dt);
 
-    // player input -> movement / actions
-    MF.Input && MF.Input.applyToPlayer(G.player, dt);
+    // real players: this device's controls, or the last input a remote player sent
+    for (const f of G.fighters) {
+      if (f.isBot) continue;
+      if (f === G.player) MF.Input.applyToPlayer(f, dt);
+      else MF.Input.simulate(f, remoteCmd(f), dt);
+    }
 
     for (const f of G.fighters) {
       if (!f.alive) continue;
       if (f.state === 'glide') {
         if (f.isBot) updateGlide(f, dt, MF.AI.glideDir(f));
-        else updateGlide(f, dt, MF.Input.moveVector());
+        else updateGlide(f, dt, f === G.player ? MF.Input.moveVector() : cmdMove(f));
         continue;
       }
       if (f.isBot) MF.AI.update(f, dt);
@@ -269,5 +384,20 @@ MF.Match = (() => {
     if (G.noises.length > 40) G.noises = G.noises.filter((n) => G.time - n.t < 5);
   }
 
-  return { start, update, kill, inSafe, shouldRotate, safePoint, jump, aliveCount, teamsAlive, teamAlive, spectate, cycleSpectate, camTarget, newState };
+  // Last input from a remote player. If their phone goes quiet for a
+  // second (bad signal, app in background) they stop instead of e.g.
+  // firing forever.
+  function remoteCmd(f) {
+    return f.cmd && performance.now() - (f.cmdAt || 0) < 1000 ? f.cmd : IDLE_CMD;
+  }
+  // Steering input of a remote player (glider)
+  function cmdMove(f) {
+    const c = remoteCmd(f);
+    const l = Math.hypot(c.mx, c.my);
+    return l > 1 ? { x: c.mx / l, y: c.my / l } : { x: c.mx || 0, y: c.my || 0 };
+  }
+
+  return { start, clientStart, startInfo, teamCount, update, kill, inSafe, shouldRotate, safePoint, jump, aliveCount,
+           teamsAlive, teamAlive, spectate, cycleSpectate, camTarget, newState, tell, tellAll, dmgFx, pushFeed,
+           fighterById, addFighter, IDLE_CMD };
 })();

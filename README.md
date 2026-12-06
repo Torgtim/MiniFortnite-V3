@@ -5,6 +5,23 @@ A mobile-first 2D battle royale made by **Spakkraft**. The game is built around 
 
 **Play:** https://torgtim.github.io/MiniFortnite-V3/
 
+## Online (new)
+The home screen is now built around playing with friends, phone to phone:
+- **▶ START SERVER** turns your phone into the server. You get a **5-letter code**.
+- **⇢ JOIN SERVER** lets friends type the code and join your lobby (up to 8 players).
+- **■ STOP SERVER** closes the server. Players still in a match are taken over by bots. Players who joined see **LEAVE SERVER**.
+- **SOLO / DUO: RANDOM / DUO: BOT** — DUO: RANDOM pairs real players at random; DUO: BOT gives every player a bot teammate.
+- **BOTS: ON / OFF** — ON fills the match with bots (25 players / 13 duos). OFF = only real players.
+- The host taps **START MATCH**. Playing alone? START SERVER → START MATCH with BOTS ON.
+
+How it works: GitHub Pages can only host files, so the host's phone runs the real game (bots, bullets, storm) and sends
+snapshots ~15×/s over WebRTC ([PeerJS](https://peerjs.com)). The free PeerJS cloud is only used to find each other.
+Everyone builds the same island from a shared seed, and your own walking is predicted on your phone so it doesn't feel laggy.
+
+Good to know:
+- The host must keep the game open with the screen on, or the server stops.
+- Some mobile networks block direct phone-to-phone links. If joining fails, try the same Wi-Fi.
+
 ## Features
 - **SOLO or DUO.** Solo is 25 players. Duo is you plus a bot teammate against 12 bot duos.
   - **Knocked.** If you hit 0 HP while your teammate is still standing, you go down instead of dying. You crawl and bleed out unless your teammate **holds to revive** you.
@@ -61,7 +78,9 @@ Plain JavaScript with no build step. Every file adds one module to the shared `M
 | `js/ai.js` | Bot brains (including duo: revive, reboot, regroup) |
 | `js/squad.js` | Duo mode: teams, knocked, revive, reboot cards and Reboot Vans |
 | `js/match.js` | Battle bus, gliding, storm, eliminations, victory and spectating |
-| `js/input.js` | Touch sticks, taps, keyboard and mouse |
+| `js/actions.js` | One-off player actions (slot, build, edit, swap, jump), checked again on the host |
+| `js/input.js` | Touch sticks, taps, keyboard and mouse → a command the host runs for every real player |
+| `js/net.js` | Online: Start/Join/Stop server, lobby, host snapshots, client prediction + smoothing |
 | `js/render.js` | Everything drawn on the canvas |
 | `js/ui.js` | HUD, minimap, menus and the death/spectate screens |
 | `js/main.js` | Boot and the game loop |

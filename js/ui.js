@@ -6,8 +6,7 @@ MF.UI = (() => {
   const U = MF.U, C = MF.CFG;
   const $ = (id) => document.getElementById(id);
   let mini, miniCtx, mapImg = null, bigMapOpen = false, miniT = 0, hotSig = '', bannerT = 0, toastT = 0;
-  let lastDuo = false;
-  try { lastDuo = localStorage.getItem('mf3_duo') === '1'; } catch (e) {}
+  let joinOpen = false, menuErr = '';
 
   function init() {
     MF.Settings.initUI();
@@ -15,20 +14,19 @@ MF.UI = (() => {
     mini.addEventListener('click', toggleMap);
     $('bigMap').addEventListener('click', toggleMap);
 
-    $('playBtn').addEventListener('click', () => startGame(false));
-    $('playDuoBtn').addEventListener('click', () => startGame(true));
-    $('againBtn').addEventListener('click', () => startGame());
-    $('specAgainBtn').addEventListener('click', () => startGame());
-    $('winAgainBtn').addEventListener('click', () => startGame());
-    $('menuBtn').addEventListener('click', toMenu);
-    $('winMenuBtn').addEventListener('click', toMenu);
+    initMenu();
+    $('againBtn').addEventListener('click', playAgain);
+    $('specAgainBtn').addEventListener('click', playAgain);
+    $('winAgainBtn').addEventListener('click', playAgain);
+    $('menuBtn').addEventListener('click', () => toMenu());
+    $('winMenuBtn').addEventListener('click', () => toMenu());
     $('specBtn').addEventListener('click', () => {
       MF.Match.spectate(MF.G.player.killedBy);
       hide('deathScreen'); show('specBar'); refreshSpec();
     });
     $('specPrev').addEventListener('click', () => { MF.Match.cycleSpectate(-1); refreshSpec(); });
     $('specNext').addEventListener('click', () => { MF.Match.cycleSpectate(1); refreshSpec(); });
-    $('jumpBtn').addEventListener('click', () => MF.Match.jump(MF.G.player));
+    $('jumpBtn').addEventListener('click', () => MF.Input.act('jump'));
 
     document.querySelectorAll('#modeBar button').forEach((b) => b.addEventListener('click', () => MF.Input.setMode(b.dataset.mode)));
     $('rotBtn').addEventListener('click', () => MF.Input.rotate());
@@ -40,7 +38,7 @@ MF.UI = (() => {
     const down = (e) => {
       e.preventDefault();
       const P = MF.G.player;
-      if (act.dataset.kind === 'swap' && P.swapLoot) MF.Items.swap(P, P.swapLoot);
+      if (act.dataset.kind === 'swap' && P.swapLoot) MF.Input.act('swap', P.swapLoot.id);
       else MF.Input.setInteract(true);
     };
     const up = (e) => { e.preventDefault(); MF.Input.setInteract(false); };
@@ -49,21 +47,92 @@ MF.UI = (() => {
     act.addEventListener('pointerleave', up);
     act.addEventListener('pointercancel', up);
 
-    $('pickBtn').addEventListener('click', () => { MF.F.selectPickaxe(MF.G.player); MF.Input.setMode('fight'); });
+    $('pickBtn').addEventListener('click', () => { MF.Input.act('pickaxe'); MF.Input.setMode('fight'); });
     $('hotbar').addEventListener('click', (e) => {
       const el = e.target.closest('.slot');
       if (!el) return;
       const P = MF.G.player, i = +el.dataset.i;
-      if (i < 0) MF.F.selectPickaxe(P);
-      else if (!P.pickaxe && P.active === i) MF.Combat.startReload(P);
-      else MF.F.selectSlot(P, i);
+      if (i < 0) MF.Input.act('pickaxe');
+      else if (!P.pickaxe && P.active === i) MF.Input.act('reload');
+      else MF.Input.act('slot', i);
       MF.Input.setMode('fight');
     });
     // stop HUD touches from reaching the canvas joysticks
     document.querySelectorAll('.hud-touch').forEach((el) => el.addEventListener('pointerdown', (e) => e.stopPropagation()));
   }
 
-  // duo: true/false picks the mode, undefined = same mode as last time
+  // ---------- home screen: server buttons + options ----------
+  function initMenu() {
+    MF.Net.init(refreshLobby);
+    const name = $('nameInput');
+    name.addEventListener('input', () => MF.Net.setName(name.value));
+    name.addEventListener('blur', () => { name.value = MF.Net.name; });
+    document.querySelectorAll('#teamSeg button').forEach((b) => b.addEventListener('click', () => MF.Net.setOpts({ team: b.dataset.v })));
+    $('botsBtn').addEventListener('click', () => MF.Net.setOpts({ bots: !MF.Net.opts.bots }));
+    $('startSrvBtn').addEventListener('click', () => { menuErr = ''; joinOpen = false; MF.Net.clearError(); MF.Net.startServer(); });
+    $('joinSrvBtn').addEventListener('click', () => { menuErr = ''; MF.Net.clearError(); joinOpen = !joinOpen; refreshLobby(); if (joinOpen) $('codeInput').focus(); });
+    const connect = () => { menuErr = ''; joinOpen = false; MF.Net.joinServer($('codeInput').value); };
+    $('connectBtn').addEventListener('click', connect);
+    $('codeInput').addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') connect(); });
+    name.addEventListener('keydown', (e) => e.stopPropagation());
+    $('stopSrvBtn').addEventListener('click', () => { menuErr = ''; MF.Net.stopServer(); });
+    $('startMatchBtn').addEventListener('click', () => { menuErr = MF.Net.startMatch() || ''; refreshLobby(); });
+    refreshLobby();
+  }
+
+  const TEAM_HINT = {
+    solo: (bots) => bots ? 'Everyone for themselves — bots fill the match up to 25.' : 'Everyone for themselves — real players only.',
+    'duo-random': (bots) => 'Real players are paired up at random.' + (bots ? ' Odd one out gets a bot. Bot duos fill up to 13 teams.' : ' No bots.'),
+    'duo-bot': (bots) => 'Every player gets a bot teammate.' + (bots ? ' Bot duos fill up to 13 teams.' : ' No enemy bots.'),
+  };
+
+  // Redraw the home screen from the network state (called whenever it changes)
+  function refreshLobby() {
+    const N = MF.Net, role = N.role, o = N.opts;
+    const name = $('nameInput');
+    if (document.activeElement !== name) name.value = N.name;
+    name.disabled = role === 'client';
+    document.querySelectorAll('#teamSeg button').forEach((b) => b.classList.toggle('on', b.dataset.v === o.team));
+    $('teamSeg').classList.toggle('locked', role === 'client');
+    $('botsBtn').classList.toggle('on', !!o.bots);
+    $('botsBtn').classList.toggle('locked', role === 'client');
+    $('botsBtn').textContent = 'BOTS: ' + (o.bots ? 'ON' : 'OFF');
+    $('optHint').textContent = (TEAM_HINT[o.team] || TEAM_HINT.solo)(o.bots) + (role === 'client' ? ' (the host decides)' : '');
+
+    $('startSrvBtn').disabled = role !== 'off';
+    $('joinSrvBtn').disabled = role !== 'off';
+    $('stopSrvBtn').disabled = role === 'off';
+    $('stopSrvBtn').textContent = role === 'client' ? '■ LEAVE SERVER' : '■ STOP SERVER';
+    $('joinBox').classList.toggle('hidden', !(joinOpen && role === 'off'));
+    $('netErr').textContent = menuErr || N.error || '';
+
+    $('lobby').classList.toggle('hidden', role === 'off');
+    if (role !== 'off') {
+      $('lobbyCode').textContent = N.code || '-----';
+      $('lobbyStatus').textContent = N.status;
+      $('lobbyPlayers').innerHTML = N.players.map((p, i) =>
+        `<span class="pl ${p.host ? 'host' : ''} ${(role === 'host' && i === 0) ? 'me' : ''}">${esc(p.name)}${p.host ? '<small>HOST</small>' : ''}${p.playing ? '<small>IN MATCH</small>' : ''}</span>`).join('');
+      $('startMatchBtn').classList.toggle('hidden', role !== 'host');
+      $('lobbyWait').classList.toggle('hidden', role !== 'client');
+    }
+  }
+
+  // PLAY AGAIN: the host starts a new match for everyone; a client goes back to the lobby
+  let againConfirmT = 0;
+  function playAgain() {
+    if (MF.Net.role === 'client') { toMenu(); return; }
+    // don't yank friends out of a fight by accident: ask for a second tap
+    const G = MF.G;
+    const othersAlive = G.phase !== 'menu' && !G.winner && G.fighters.some((f) => !f.isBot && f !== G.player && f.alive);
+    if (othersAlive && performance.now() - againConfirmT > 3000) {
+      againConfirmT = performance.now();
+      toast('FRIENDS ARE STILL PLAYING — TAP AGAIN TO RESTART FOR EVERYONE');
+      return;
+    }
+    const err = MF.Net.startMatch();
+    if (err) { toMenu(); menuErr = err; refreshLobby(); }
+  }
+
   // Lifetime stats: count each match once, when your run ends (or you leave it early)
   function recordRun(won) {
     const G = MF.G, P = G.player;
@@ -72,21 +141,28 @@ MF.UI = (() => {
     MF.Settings.recordMatch({ won, duo: G.duo, kills: P.kills, place: won ? 1 : P.placement });
   }
 
-  function startGame(duo) {
+  function resetScreens() {
     recordRun(false);
-    if (typeof duo === 'boolean') lastDuo = duo;
-    try { localStorage.setItem('mf3_duo', lastDuo ? '1' : '0'); } catch (e) {}
-    ['menu', 'deathScreen', 'specBar', 'winScreen', 'rebootInfo'].forEach(hide);
+    ['menu', 'deathScreen', 'specBar', 'winScreen', 'rebootInfo', 'bigMap'].forEach(hide);
+    bigMapOpen = false;
     MF.Input.releaseAll();
     MF.Render.reset();
-    MF.Match.start({ duo: lastDuo });
   }
-  function toMenu() {
+  // Host / offline: run the match on this device (opts: see Match.start)
+  function startGame(opts) { resetScreens(); MF.Match.start(opts); }
+  // Client: mirror the host's match
+  function startClientGame(info, pid) { resetScreens(); MF.Match.clientStart(info, pid); }
+
+  // fromNet: the network sent us here (host ended the match / connection lost)
+  function toMenu(fromNet) {
     recordRun(false);
-    ['deathScreen', 'specBar', 'winScreen', 'rebootInfo', 'hud'].forEach(hide);
+    ['deathScreen', 'specBar', 'winScreen', 'rebootInfo', 'hud', 'bigMap'].forEach(hide);
+    bigMapOpen = false;
     MF.Input.releaseAll();
     MF.G.phase = 'menu';
     show('menu');
+    if (!fromNet && MF.Net.role === 'host') MF.Net.endMatch();
+    refreshLobby();
   }
 
   const show = (id) => $(id).classList.remove('hidden');
@@ -98,8 +174,14 @@ MF.UI = (() => {
     hotSig = '';
     show('hud'); refreshMode();
     document.body.classList.toggle('duo', MF.G.duo);
-    $('team').classList.toggle('hidden', !MF.G.duo);
-    banner(MF.G.duo ? 'DUOS! TEAM UP WITH ' + MF.G.player.mate.name.toUpperCase() : 'BOARD THE BATTLE BUS!', '#59c3ff');
+    const mate = MF.G.player.mate;
+    $('team').classList.toggle('hidden', !mate);
+    banner(MF.G.duo && mate ? 'DUOS! TEAM UP WITH ' + mate.name.toUpperCase() : 'BOARD THE BATTLE BUS!', '#59c3ff');
+    // online client: the host decides when the next match starts
+    const client = MF.G.isClient;
+    $('againBtn').textContent = $('specAgainBtn').textContent = $('winAgainBtn').textContent = client ? 'BACK TO LOBBY' : 'PLAY AGAIN';
+    $('menuBtn').classList.toggle('hidden', client);
+    $('winMenuBtn').classList.toggle('hidden', client);
   }
   function onJump() { banner('GLIDE TO A GOOD SPOT!', '#ffe23d'); }
   function onLand() {}
@@ -116,12 +198,14 @@ MF.UI = (() => {
   }
   // Duo: you're out, but your teammate can still reboot you
   function onPlayerWaiting(P) {
+    MF.Match.spectate(P.mate);
     MF.Input.releaseAll();
     MF.Input.setMode('fight');
     show('specBar'); show('rebootInfo'); refreshSpec();
     banner('YOUR TEAMMATE CAN REBOOT YOU!', '#59c3ff');
   }
   function onRebooted() {
+    MF.G.spectating = null;
     ['deathScreen', 'specBar', 'rebootInfo'].forEach(hide);
     MF.Input.releaseAll(); MF.Input.setMode('fight');
     banner("YOU'RE BACK! GLIDE DOWN", '#59c3ff');
@@ -133,11 +217,16 @@ MF.UI = (() => {
     $('winTitle').textContent = youWon ? '#1 VICTORY ROYALE' : `${names.toUpperCase()} WON!`;
     const kills = members.reduce((n, f) => n + f.kills, 0);
     $('winSub').textContent = youWon
-      ? (G.duo ? `You: ${G.player.kills} • ${G.player.mate.name}: ${G.player.mate.kills} eliminations — GG!` : `${G.player.kills} eliminations — GG!`)
+      ? (G.duo && G.player.mate ? `You: ${G.player.kills} • ${G.player.mate.name}: ${G.player.mate.kills} eliminations — GG!` : `${G.player.kills} eliminations — GG!`)
       : `${names} got ${kills} eliminations`;
     $('winScreen').classList.toggle('you', youWon);
     setTimeout(() => { hide('deathScreen'); hide('specBar'); hide('rebootInfo'); show('winScreen'); }, 1200);
   }
+
+  // small hooks the match (or the host, over the network) calls for this player
+  function onKnocked() { MF.Input.setMode('fight'); }
+  function hitmarker() { MF.Render.hitmarker(); }
+  function pickupText(inst) { MF.Render.pickupText(MF.G.player, inst); }
 
   function banner(text, color = '#fff') {
     const b = $('banner');
@@ -188,7 +277,8 @@ MF.UI = (() => {
     $('stormTxt').parentElement.classList.toggle('warn', s.shrinking || !MF.Match.inSafe(P.x, P.y));
 
     // kill feed
-    const feed = G.feed.filter((f) => G.time - f.t < 7).map((f) => `<div class="${f.you ? 'you' : ''}">${esc(f.text)} <i>${esc(f.weapon || '')}</i></div>`).join('');
+    const mine = (f) => (f.ids || []).includes(P.id) || (f.teams || []).includes(P.team);
+    const feed = G.feed.filter((f) => G.time - f.t < 7).map((f) => `<div class="${mine(f) ? 'you' : ''}">${esc(f.text)} <i>${esc(f.weapon || '')}</i></div>`).join('');
     if ($('feed').dataset.v !== feed) { $('feed').innerHTML = feed; $('feed').dataset.v = feed; }
 
     // health
@@ -353,5 +443,6 @@ MF.UI = (() => {
 
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  return { init, onMatchStart, onJump, onLand, onPlayerDeath, onPlayerWaiting, onRebooted, onWinner, banner, toast, refreshMode, toggleMap, setSwap, update, startGame };
+  return { init, onMatchStart, onJump, onLand, onPlayerDeath, onPlayerWaiting, onRebooted, onWinner, onKnocked, hitmarker, pickupText,
+           banner, toast, refreshMode, toggleMap, setSwap, update, startGame, startClientGame, toMenu, refreshLobby };
 })();

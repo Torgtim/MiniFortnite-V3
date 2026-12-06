@@ -27,7 +27,7 @@ MF.Input = (() => {
     window.addEventListener('wheel', (e) => {
       const P = MF.G.player; if (!P || MF.G.phase === 'menu') return;
       const i = ((P.pickaxe ? 0 : P.active) + (e.deltaY > 0 ? 1 : 4)) % 5;
-      MF.F.selectSlot(P, i);
+      act('slot', i);
     }, { passive: true });
   }
 
@@ -107,17 +107,17 @@ MF.Input = (() => {
     const G = MF.G, P = G.player;
     if (G.phase === 'menu' || !P) return;
     if (k === ' ') e.preventDefault();
-    if (has('jump') && P.state === 'bus') MF.Match.jump(P);
+    if (has('jump') && P.state === 'bus') act('jump');
     if (has('map')) MF.UI.toggleMap();
     if (!P.alive) return;
     if (has('interact')) interactHeld = true;
     if (P.down) return;
-    for (let i = 1; i <= 5; i++) if (has('slot' + i)) { MF.F.selectSlot(P, i - 1); setMode('fight'); }
-    if (has('pickaxe')) { MF.F.selectPickaxe(P); setMode('fight'); }
+    for (let i = 1; i <= 5; i++) if (has('slot' + i)) { act('slot', i - 1); setMode('fight'); }
+    if (has('pickaxe')) { act('pickaxe'); setMode('fight'); }
     if (has('build')) setMode(G.mode === 'build' ? 'fight' : 'build');
     if (has('edit')) setMode(G.mode === 'edit' ? 'fight' : 'edit');
     if (G.mode === 'build' && has('rotate')) rotate();
-    else if (has('reload')) MF.Combat.startReload(P);
+    else if (has('reload')) act('reload');
     if (has('wood')) setMat('wood');
     if (has('brick')) setMat('brick');
     if (has('metal')) setMat('metal');
@@ -130,7 +130,7 @@ MF.Input = (() => {
     pcRot = 0;
     MF.UI.refreshMode();
   }
-  function setMat(m) { MF.G.player.buildMat = m; MF.UI.refreshMode(); }
+  function setMat(m) { MF.G.player.buildMat = m; act('mat', m); MF.UI.refreshMode(); }
 
   function buildTap(wx, wy) {
     const e = MF.Build.edgeFromPoint(wx, wy);
@@ -168,9 +168,8 @@ MF.Input = (() => {
     const why = ghostProblem(g);
     if (why) { if (why !== 'none') MF.UI.toast(why); return false; }
     const mat = matFor(P);
-    if (mat !== P.buildMat) { P.buildMat = mat; MF.UI.refreshMode(); MF.UI.toast('SWITCHED TO ' + MF.MATERIALS[mat].name.toUpperCase()); }
-    MF.Build.place(g, mat, P.id);
-    P.mats[mat] -= C.WALL_COST;
+    if (mat !== P.buildMat) { setMat(mat); MF.UI.toast('SWITCHED TO ' + MF.MATERIALS[mat].name.toUpperCase()); }
+    act('place', g.k, g.cx, g.cy, mat);           // the host builds it (and takes the materials)
     return true;
   }
   function editAt(wx, wy) {
@@ -178,7 +177,9 @@ MF.Input = (() => {
     if (U.dist(P.x, P.y, wx, wy) > C.EDIT_RANGE) { MF.UI.toast('TOO FAR'); return; }
     const hit = MF.Build.nearestOwnSeg(wx, wy, P.id, 34);
     if (!hit) return;
-    if (!MF.Build.toggleEdit(hit.w, hit.i)) MF.UI.toast('KEEP ONE PIECE');
+    const solid = hit.w.segs.filter((x) => x.state === 'solid').length;
+    if (hit.w.segs[hit.i].state === 'solid' && solid <= 1) { MF.UI.toast('KEEP ONE PIECE'); return; }
+    act('edit', hit.w.key, hit.i);
   }
 
   // ---------- per frame ----------
@@ -199,6 +200,29 @@ MF.Input = (() => {
     return { x, y };
   }
 
+  // This device's controls → a command { mx, my, aim, fire, interact }.
+  // The same command format comes from remote players over the network.
+  function localCmd(P, pc) {
+    const mv = moveVector();
+    let aim = P.aim, fire = false;
+    if (pc && mouse.used) {
+      const w = MF.Render.screenToWorld(mouse.x, mouse.y);
+      aim = Math.atan2(w.y - P.y, w.x - P.x);
+      fire = mouse.down;
+    }
+    if (aimStick) {
+      const dx = aimStick.x - aimStick.sx, dy = aimStick.y - aimStick.sy;
+      const d = Math.hypot(dx, dy);
+      if (d > 8) aim = Math.atan2(dy, dx);
+      if (d > AIM_FIRE) fire = true;
+    } else if (!pc && Math.hypot(mv.x, mv.y) > 0.2) {
+      aim = Math.atan2(mv.y, mv.x);
+    }
+    if (tapFireT > 0) fire = true;
+    return { mx: mv.x, my: mv.y, aim, fire: fire && MF.G.mode === 'fight', interact: interactHeld };
+  }
+
+  // Called every frame for the player on THIS device
   function applyToPlayer(P, dt) {
     if (!P || !P.alive || MF.G.phase === 'menu') return;
     tapFireT = Math.max(0, tapFireT - dt);
@@ -211,38 +235,36 @@ MF.Input = (() => {
       MF.G.ghost = pcRot ? MF.Build.edgeOf(e.cell[0], e.cell[1], (e.side + pcRot) % 4) : e;
     }
 
-    if (P.state !== 'ground') { MF.UI.setSwap(null); return; }
+    const cmd = localCmd(P, pc);
+    P.cmd = cmd;
+    if (MF.G.isClient) predict(P, cmd, dt);    // online client: move right away, the host does the rest
+    else simulate(P, cmd, dt);
+  }
+
+  // Run one frame of a real player's command (host / offline).
+  // Used for the player on this device AND for remote players.
+  function simulate(P, cmd, dt) {
+    if (!P || !P.alive || MF.G.phase === 'menu') return;
+    if (P.state !== 'ground') { P.swapLoot = null; return; }
 
     // duo: holding interact next to a knocked teammate / at a Reboot Van
-    const busy = MF.Squad.holdInteract(P, interactHeld, dt);
+    const busy = MF.Squad.holdInteract(P, cmd.interact, dt);
 
     // move
-    const mv = busy ? { x: 0, y: 0 } : moveVector();
-    const sp = MF.F.speedOf(P);
     const ox = P.x, oy = P.y;
-    MF.F.move(P, mv.x * sp * dt, mv.y * sp * dt);
+    if (cmd.pos && P !== MF.G.player) {
+      // a remote player already moved on their phone: follow (walls still block)
+      const dx = cmd.pos[0] - P.x, dy = cmd.pos[1] - P.y;
+      if (!busy && Math.hypot(dx, dy) < 260) MF.F.move(P, dx, dy);
+    } else {
+      const sp = busy ? 0 : MF.F.speedOf(P);
+      MF.F.move(P, cmd.mx * sp * dt, cmd.my * sp * dt);
+    }
     P.vx = (P.x - ox) / dt; P.vy = (P.y - oy) / dt;
 
-    // aim
-    let firing = false;
-    if (pc && mouse.used) {
-      const w = MF.Render.screenToWorld(mouse.x, mouse.y);
-      P.aim = Math.atan2(w.y - P.y, w.x - P.x);
-      firing = mouse.down && MF.G.mode === 'fight';
-    }
-    if (aimStick) {
-      const dx = aimStick.x - aimStick.sx, dy = aimStick.y - aimStick.sy;
-      const d = Math.hypot(dx, dy);
-      if (d > 8) P.aim = Math.atan2(dy, dx);
-      if (d > AIM_FIRE) firing = true;
-    } else if (!pc && Math.hypot(mv.x, mv.y) > 0.2) {
-      P.aim = Math.atan2(mv.y, mv.x);
-    }
-    if (tapFireT > 0) firing = true;
-    if (P.down || busy) firing = false;
-
-    // act
-    if (firing && MF.G.mode === 'fight') {
+    // aim + act
+    if (typeof cmd.aim === 'number' && isFinite(cmd.aim)) P.aim = cmd.aim;
+    if (cmd.fire && !P.down && !busy) {
       const s = MF.F.activeSlot(P);
       if (P.pickaxe || !s) MF.Combat.swing(P);
       else if (s.type === 'weapon') MF.Combat.fire(P);
@@ -250,14 +272,31 @@ MF.Input = (() => {
     }
 
     // chests + loot
-    MF.Items.holdOpen(P, interactHeld && !busy, dt);
-    MF.UI.setSwap(MF.Items.autoPickup(P));
+    MF.Items.holdOpen(P, cmd.interact && !busy, dt);
+    P.swapLoot = MF.Items.autoPickup(P);
     MF.Items.update(P, dt);
   }
+
+  // Online client: walk straight away on this phone (no lag feel) and
+  // tell the host where we are. Shooting, loot etc. happen on the host.
+  function predict(P, cmd, dt) {
+    if (P.state !== 'ground') { cmd.pos = null; return; }
+    const o = cmd.interact ? MF.Squad.option(P) : null;
+    const busy = !!o && o.kind !== 'info';
+    if (!busy) {
+      const sp = MF.F.speedOf(P);
+      MF.F.move(P, cmd.mx * sp * dt, cmd.my * sp * dt);
+    }
+    P.aim = cmd.aim;
+    cmd.pos = [Math.round(P.x * 10) / 10, Math.round(P.y * 10) / 10];
+  }
+
+  // Send an action to whoever runs the game (this device, or the host)
+  const act = (name, ...args) => MF.Net.act(name, ...args);
 
   function setInteract(v) { interactHeld = v; }
   const sticks = () => ({ move: moveStick, aim: aimStick, R: STICK_R });
 
-  return { init, moveVector, applyToPlayer, setMode, setMat, rotate, placeGhost, ghostProblem, setInteract, sticks,
+  return { init, moveVector, applyToPlayer, simulate, act, setMode, setMat, rotate, placeGhost, ghostProblem, setInteract, sticks,
            releaseAll() { touches.clear(); moveStick = aimStick = null; mouse.down = false; interactHeld = false; } };
 })();

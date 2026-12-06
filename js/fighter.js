@@ -132,7 +132,7 @@ MF.F = (() => {
     if (f.down) {
       f.downHp -= dmg;
       f.lastHurtT = MF.G.time; f.hurtFlash = 0.15;
-      if (MF.Render && (attacker === MF.Match.camTarget() || f === MF.Match.camTarget())) MF.Render.dmgNum(f.x, f.y - 20, dmg, '#ff8a8a');
+      MF.Match.dmgFx(attacker, f, f.x, f.y - 20, dmg, '#ff8a8a');
       if (f.downHp <= 0) MF.Match.kill(f, attacker && attacker !== f ? attacker : f.knockedBy, source);
       return;
     }
@@ -142,13 +142,8 @@ MF.F = (() => {
     f.hp -= toHp;
     f.lastHurtT = MF.G.time; f.hurtFlash = 0.15;
     if (attacker && attacker !== f) f.lastHitBy = attacker;
-    if (MF.Render) {
-      const watched = MF.Match.camTarget();
-      if (attacker === watched || f === watched) {
-        if (toShield > 0) MF.Render.dmgNum(f.x, f.y - 20, toShield, '#59c3ff');
-        if (toHp > 0) MF.Render.dmgNum(f.x + 10, f.y - 26, toHp, '#ffffff');
-      }
-    }
+    if (toShield > 0) MF.Match.dmgFx(attacker, f, f.x, f.y - 20, toShield, '#59c3ff');
+    if (toHp > 0) MF.Match.dmgFx(attacker, f, f.x + 10, f.y - 26, toHp, '#ffffff');
     if (f.hp <= 0) {
       f.hp = 0;
       if (MF.Squad.canKnock(f)) MF.Squad.knock(f, attacker, source);

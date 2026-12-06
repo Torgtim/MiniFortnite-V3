@@ -214,7 +214,7 @@ MF.AI = (() => {
       let sc = d;
       if (o === b.target) sc -= 220;
       if (o === bot.lastHitBy && t - bot.lastHurtT < 3) sc -= 320;
-      if (o.team === MF.G.player.team && b.huntPlayer) sc -= 120;
+      if (!o.isBot && b.huntPlayer) sc -= 120;                 // some bots prefer real players
       if (o.down) sc += d < 260 ? 60 : 280;                     // finish close knocks, else focus standing enemies
       const m = bot.mate;
       if (m && m.alive && ((o === m.lastVictim && t - m.lastDmgT < 4) || (o === m.lastHitBy && t - m.lastHurtT < 4))) sc -= 200;  // help my teammate
@@ -360,11 +360,19 @@ MF.AI = (() => {
     return best;
   }
   function huntGoal(bot) {
-    const b = bot.brain, P = MF.G.player;
-    // Your duo teammate sticks with you
-    if (b.followPlayer && MF.Squad.standing(P) && P.state === 'ground') return { x: P.x + U.rand(-140, 140), y: P.y + U.rand(-140, 140) };
-    // Some bots go looking for YOU, the others hunt each other
-    if (b.huntPlayer && P && P.alive && P.team !== bot.team && P.state === 'ground') return { x: P.x + U.rand(-350, 350), y: P.y + U.rand(-350, 350) };
+    const b = bot.brain, M = bot.mate;
+    // A real player's bot teammate sticks with them
+    if (b.followPlayer && MF.Squad.standing(M) && M.state === 'ground') return { x: M.x + U.rand(-140, 140), y: M.y + U.rand(-140, 140) };
+    // Some bots go looking for the closest real player, the others hunt each other
+    if (b.huntPlayer) {
+      let P = null, pd = 1e9;
+      for (const o of MF.G.fighters) {
+        if (o.isBot || !o.alive || o.team === bot.team || o.state !== 'ground') continue;
+        const d = U.dist(bot.x, bot.y, o.x, o.y);
+        if (d < pd) { pd = d; P = o; }
+      }
+      if (P) return { x: P.x + U.rand(-350, 350), y: P.y + U.rand(-350, 350) };
+    }
     const others = MF.G.fighters.filter((o) => MF.F.isEnemy(bot, o) && o.alive && o.state === 'ground');
     if (others.length) {
       others.sort((a, c) => U.dist(bot.x, bot.y, a.x, a.y) - U.dist(bot.x, bot.y, c.x, c.y));

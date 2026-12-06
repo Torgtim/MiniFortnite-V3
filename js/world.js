@@ -33,6 +33,7 @@ MF.World = (() => {
   // ---------- props spatial hash ----------
   const pkey = (cx, cy) => cx + ',' + cy;
   function addProp(p) {
+    p.pid = MF.G.propSeq = (MF.G.propSeq || 0) + 1;     // stable id (used by the network sync)
     MF.G.props.push(p);
     const k = pkey(Math.floor(p.x / CELL), Math.floor(p.y / CELL));
     if (!MF.G.propGrid.has(k)) MF.G.propGrid.set(k, []);
@@ -107,7 +108,7 @@ MF.World = (() => {
     MF.G.loot.push({ id: lootId++, x: x + Math.cos(a) * d, y: y + Math.sin(a) * d, inst, t: U.rand(10) });
   }
   function addChest(x, y) {
-    MF.G.chests.push({ x, y, opened: false, prog: 0, sparkle: U.rand(10) });
+    MF.G.chests.push({ ci: MF.G.chests.length, x, y, opened: false, prog: 0, sparkle: U.rand(10) });
   }
 
   // ---------- generation ----------
@@ -274,6 +275,7 @@ MF.World = (() => {
   // Chest loot: one weapon, one item, materials, sometimes a bonus item
   function openChest(chest) {
     chest.opened = true;
+    MF.G.netLog.chests.push(chest.ci);
     dropLoot(chest.x, chest.y, randomWeapon(MF.LOOT.chestRarity));
     dropLoot(chest.x, chest.y, randomItem());
     if (U.chance(0.4)) dropLoot(chest.x, chest.y, randomItem());

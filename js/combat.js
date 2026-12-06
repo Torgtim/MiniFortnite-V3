@@ -84,7 +84,7 @@ MF.Combat = (() => {
     if (hit.kind === 'fighter') {
       MF.F.hurt(hit.f, dmg, owner, source);
       MF.Render && MF.Render.burst(hx, hy, '#ff4d4d', 4, 90);
-      if (owner && !owner.isBot) MF.Render && MF.Render.hitmarker();
+      MF.Match.tell(owner, 'hitmarker');
     } else if (hit.kind === 'wall') {
       MF.Build.damage(hit.w, hit.i, dmg * struct);
       MF.Render && MF.Render.burst(hx, hy, MF.MATERIALS[hit.w.mat].light, 3, 80);
@@ -98,6 +98,7 @@ MF.Combat = (() => {
     if (p.dead) return;
     p.hp -= dmg; p.hitT = MF.G.time;
     if (harvester) harvester.mats[p.mat] = Math.min(C.MAT_MAX, harvester.mats[p.mat] + p.yield);
+    MF.G.netLog.props.push(p);                       // network sync: this prop changed
     if (p.hp <= 0) {
       MF.World.removeProp(p);
       MF.Render && MF.Render.burst(p.x, p.y, MF.MATERIALS[p.mat].color, 16, 200);
@@ -140,7 +141,7 @@ MF.Combat = (() => {
     }
     if (target && !MF.Build.ray(f.x, f.y, target.x, target.y)) {
       MF.F.hurt(target, P.dmg, f, 'Pickaxe');
-      if (!f.isBot) MF.Render && MF.Render.hitmarker();
+      MF.Match.tell(f, 'hitmarker');
       return true;
     }
     // 2) walls / props: harvest materials

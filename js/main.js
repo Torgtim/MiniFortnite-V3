@@ -11,7 +11,8 @@
   function frame(ts) {
     const dt = Math.min(0.05, last ? (ts - last) / 1000 : 0.016);
     last = ts;
-    MF.Match.update(dt);
+    if (MF.G.isClient) MF.Net.clientUpdate(dt);     // online client: mirror the host
+    else { MF.Match.update(dt); MF.Net.hostUpdate(dt); }
     MF.Render.draw(dt);
     MF.UI.update(dt);
     requestAnimationFrame(frame);

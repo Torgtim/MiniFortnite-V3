@@ -130,7 +130,7 @@ MF.Items = (() => {
     let blocked = null;
     for (const l of [...MF.G.loot]) {
       if (U.dist(f.x, f.y, l.x, l.y) > PICK_R + f.r) continue;
-      if (MF.F.give(f, l.inst)) { removeLoot(l); MF.Render && MF.Render.pickupText(f, l.inst); }
+      if (MF.F.give(f, l.inst)) { removeLoot(l); MF.Match.tell(f, 'pickupText', l.inst); }
       else if (!blocked) blocked = l;
     }
     return blocked;
@@ -145,7 +145,7 @@ MF.Items = (() => {
     f.slots[idx] = l.inst;
     removeLoot(l);
     MF.F.selectSlot(f, idx);
-    MF.Render && MF.Render.pickupText(f, l.inst);
+    MF.Match.tell(f, 'pickupText', l.inst);
   }
 
   const CHEST_TIME_S = CHEST_TIME;

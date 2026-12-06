@@ -43,7 +43,7 @@ MF.Render = (() => {
   function dmgNum(x, y, v, color) { nums.push({ x: x + U.rand(-8, 8), y, v: Math.round(v), color, life: 0.9 }); }
   function hitmarker() { hitT = MF.G.time; }
   function pickupText(f, inst) {
-    if (f.isBot) return;
+    if (f !== MF.G.player) return;
     let name, color = '#fff';
     if (inst.type === 'mats') name = `+${inst.count} ${MF.MATERIALS[inst.mat].name}`;
     else if (inst.type === 'weapon') { name = MF.WEAPONS[inst.id].name; color = MF.RARITIES[inst.rarity].color; }
@@ -401,12 +401,12 @@ MF.Render = (() => {
 
     if (f.state === 'glide') {
       ctx.save(); ctx.rotate(f.aim + Math.PI / 2);
-      ctx.fillStyle = !f.isBot ? '#ffe23d' : ally ? '#59c3ff' : '#ff6bd5';
+      ctx.fillStyle = f === G.player ? '#ffe23d' : ally ? '#59c3ff' : '#ff6bd5';
       ctx.beginPath(); ctx.moveTo(0, -36); ctx.lineTo(34, 8); ctx.lineTo(-34, 8); ctx.closePath(); ctx.fill();
       ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 2; ctx.stroke();
       ctx.restore();
     }
-    if (!f.isBot) { ctx.strokeStyle = 'rgba(255,226,61,0.8)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, f.r + 6, 0, 7); ctx.stroke(); }
+    if (f === G.player) { ctx.strokeStyle = 'rgba(255,226,61,0.8)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, f.r + 6, 0, 7); ctx.stroke(); }
     else if (ally) { ctx.strokeStyle = 'rgba(89,195,255,0.85)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, f.r + 6, 0, 7); ctx.stroke(); }
 
     ctx.save(); ctx.rotate(f.aim);
@@ -453,8 +453,8 @@ MF.Render = (() => {
       progressRing(f.x, f.y, f.r + 10, 1 - f.reloadT / def.reload, '#ffffff');
     }
 
-    // name + bars
-    if (f.isBot) {
+    // name + bars (everyone except you)
+    if (f !== G.player) {
       ctx.font = 'bold 12px "Bebas Neue", Impact, sans-serif'; ctx.textAlign = 'center';
       ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
       const ny = f.y - f.r * sc - 16;
@@ -485,8 +485,8 @@ MF.Render = (() => {
     const ny = f.y - f.r - 18;
     ctx.font = 'bold 12px "Bebas Neue", Impact, sans-serif'; ctx.textAlign = 'center';
     ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-    const label = (f.isBot ? f.name : 'YOU') + ' • KNOCKED';
-    ctx.strokeText(label, f.x, ny); ctx.fillStyle = ally || !f.isBot ? '#9fdcff' : '#ff8a8a'; ctx.fillText(label, f.x, ny);
+    const label = (f === G.player ? 'YOU' : f.name) + ' • KNOCKED';
+    ctx.strokeText(label, f.x, ny); ctx.fillStyle = ally || f === G.player ? '#9fdcff' : '#ff8a8a'; ctx.fillText(label, f.x, ny);
     ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(f.x - 20, ny + 3, 40, 5);
     ctx.fillStyle = '#ff4d4d'; ctx.fillRect(f.x - 20, ny + 3, 40 * Math.max(0, f.downHp) / 100, 5);
   }

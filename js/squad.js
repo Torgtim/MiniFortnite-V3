@@ -74,22 +74,20 @@ MF.Squad = (() => {
     f.reviveProg = 0;
     const g = G();
     const by = f.knockedBy ? f.knockedBy.name : 'The Storm';
-    g.feed.unshift({ t: g.time, text: `${by} knocked ${f.name}`, you: f === g.player || f.knockedBy === g.player || f.team === g.player.team, weapon: source, knock: true });
-    g.feed.length = Math.min(g.feed.length, 6);
+    MF.Match.pushFeed({ text: `${by} knocked ${f.name}`, weapon: source, knock: true, ids: [f.id, f.knockedBy && f.knockedBy.id], teams: [f.team] });
     MF.Render && MF.Render.burst(f.x, f.y, '#ff4d4d', 14, 180);
-    if (f === g.player) MF.Input.setMode('fight');            // the KNOCKED panel explains the rest
-    else if (f.mate === g.player) MF.UI && MF.UI.banner('TEAMMATE KNOCKED — REVIVE!', '#ff6b81');
-    else if (f.knockedBy === g.player) MF.UI && MF.UI.banner(`KNOCKED ${f.name.toUpperCase()}`, '#ffb21e');
+    MF.Match.tell(f, 'onKnocked');                             // the KNOCKED panel explains the rest
+    MF.Match.tell(f.mate, 'banner', 'TEAMMATE KNOCKED — REVIVE!', '#ff6b81');
+    MF.Match.tell(f.knockedBy, 'banner', `KNOCKED ${f.name.toUpperCase()}`, '#ffb21e');
   }
 
   function revive(f) {
     const g = G(), by = f.reviveBy;
     f.down = false; f.hp = S.REVIVE_HP; f.shield = 0; f.reviveProg = 0; f.knockedBy = null; f.downHp = 0;
-    g.feed.unshift({ t: g.time, text: `${by ? by.name : '?'} revived ${f.name}`, you: f.team === g.player.team, weapon: '' });
-    g.feed.length = Math.min(g.feed.length, 6);
+    MF.Match.pushFeed({ text: `${by ? by.name : '?'} revived ${f.name}`, weapon: '', teams: [f.team] });
     MF.Render && MF.Render.burst(f.x, f.y, '#59c3ff', 20, 200);
-    if (f === g.player) MF.UI && MF.UI.banner('REVIVED!', '#59c3ff');
-    else if (by === g.player) MF.UI && MF.UI.banner(`REVIVED ${f.name.toUpperCase()}`, '#59c3ff');
+    MF.Match.tell(f, 'banner', 'REVIVED!', '#59c3ff');
+    MF.Match.tell(by, 'banner', `REVIVED ${f.name.toUpperCase()}`, '#59c3ff');
   }
 
   // Called by Match.kill after a fighter is marked dead
@@ -179,11 +177,10 @@ MF.Squad = (() => {
     f.mats = { wood: 50, brick: 0, metal: 0 };
     f.placement = 0; f.killedBy = null; f.knockedBy = null; f.lastHitBy = null; f.cards = [];
     if (f.isBot) MF.AI.onRespawn(f, v);
-    g.feed.unshift({ t: g.time, text: `${f.name} was rebooted!`, you: f.team === g.player.team, weapon: '' });
-    g.feed.length = Math.min(g.feed.length, 6);
+    MF.Match.pushFeed({ text: `${f.name} was rebooted!`, weapon: '', teams: [f.team] });
     MF.Render && MF.Render.burst(v.x, v.y, '#59c3ff', 30, 300);
-    if (f === g.player) { g.spectating = null; MF.UI && MF.UI.onRebooted(); }
-    else if (f.mate === g.player) MF.UI && MF.UI.banner('TEAMMATE REBOOTED!', '#59c3ff');
+    MF.Match.tell(f, 'onRebooted');
+    MF.Match.tell(f.mate, 'banner', 'TEAMMATE REBOOTED!', '#59c3ff');
   }
 
   // ---------- per frame ----------
@@ -205,7 +202,7 @@ MF.Squad = (() => {
       const m = c.f.mate;
       if (standing(m) && m.state === 'ground' && U.dist(m.x, m.y, c.x, c.y) < m.r + 26) {
         m.cards.push(c.f);
-        if (m === g.player) MF.UI && MF.UI.banner('GOT THE CARD — FIND A REBOOT VAN!', '#59c3ff');
+        MF.Match.tell(m, 'banner', 'GOT THE CARD — FIND A REBOOT VAN!', '#59c3ff');
         continue;
       }
       keep.push(c);
